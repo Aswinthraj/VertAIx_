@@ -1,1 +1,11 @@
+name: VertAIx Hello
 
+on:
+  workflow_dispatch:
+
+jobs:
+  hello:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Say hello
+        run: echo "Hello from VertAIx GitHub Actions!"
