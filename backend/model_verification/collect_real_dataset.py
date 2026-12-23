@@ -64,9 +64,15 @@ def main():
         type=Path,
         default=BACKEND_DIR / "model_verification" / "posture_dataset_real_2000.csv",
     )
+    parser.add_argument("--overwrite", action="store_true",
+                        help="Explicitly permit replacing the output CSV")
     args = parser.parse_args()
     if args.target <= 0:
         raise ValueError("--target must be greater than zero")
+    if args.output.exists() and not args.overwrite:
+        parser.error("Output already exists; use a new path (recommended) or --overwrite")
+    print("Legacy collector: no participant/session identifiers. "
+          "For reviewer-ready collection use collect_research_session.py.")
 
     args.output.parent.mkdir(parents=True, exist_ok=True)
     pose = mp.solutions.pose.Pose(
@@ -156,7 +162,7 @@ def main():
         pose.close()
         cv2.destroyAllWindows()
 
-    with args.output.open("w", newline="", encoding="utf-8") as csv_file:
+    with args.output.open("w" if args.overwrite else "x", newline="", encoding="utf-8") as csv_file:
         writer = csv.writer(csv_file)
         writer.writerow(["neck_angle", "shoulder_angle", "spine_angle", "label"])
         writer.writerows(rows)

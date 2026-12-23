@@ -17,12 +17,32 @@ class VertAIxPSF:
     - Head-down (text neck) posture
     """
 
-    def __init__(self, window_size=30):
+    def __init__(self, window_size=30, *, calibration_updates=30,
+                 weights=(30, 20, 200, 160, 20),
+                 tolerances=(0.05, 0.02, 0.05, 0.05, 0.02)):
+        if not isinstance(window_size, int) or window_size < 1:
+            raise ValueError("window_size must be a positive integer")
+        if not isinstance(calibration_updates, int) or calibration_updates < 1:
+            raise ValueError("calibration_updates must be a positive integer")
+        self.weights = np.asarray(weights, dtype=float)
+        self.tolerances = np.asarray(tolerances, dtype=float)
+        for values in (self.weights, self.tolerances):
+            if values.shape != (5,) or not np.isfinite(values).all() or (values < 0).any():
+                raise ValueError("weights and tolerances must contain five finite nonnegative values")
         self.window_size = window_size
-        self.pcs_window = deque(maxlen=window_size)
+        self.calibration_updates = calibration_updates
+        self.reset()
+
+    def reset(self):
+        """Start an independent calibration and score history."""
+        self.pcs_window = deque(maxlen=self.window_size)
         self.bad_posture_frames = 0
         self.baseline_samples = []
         self.baseline = None
+
+    @property
+    def calibrated(self):
+        return self.baseline is not None
 
     # ------------------------------------------------
     # METRIC COMPUTATION (0–12 LANDMARKS)
@@ -88,12 +108,8 @@ class VertAIxPSF:
     # ------------------------------------------------
     def _compute_pcs(self, head_lateral, sbi, head_down, head_forward, head_pitch, htr):
         # Tuned for a front-facing webcam.
-        w_head_lateral = 30
-        w_sbi = 20
-        w_head_down = 200
-        w_head_forward = 160
+        w_head_lateral, w_sbi, w_head_down, w_head_forward, w_htr = self.weights
         w_head_pitch = 0
-        w_htr = 20
 
         penalty = (
             w_head_lateral * head_lateral +
@@ -124,6 +140,13 @@ class VertAIxPSF:
             avg_pcs = float(np.mean(self.pcs_window)) if self.pcs_window else 0.0
             return avg_pcs, self.bad_posture_frames
 
+        return self.update_metrics(metrics)
+
+    def update_metrics(self, metrics):
+        """Apply PSF to measured or explicitly synthetic feature inputs."""
+        metrics = np.asarray(metrics, dtype=float)
+        if metrics.shape != (6,) or not np.isfinite(metrics).all() or (metrics < 0).any():
+            raise ValueError("Expected six finite nonnegative PSF metrics")
         head_lateral, sbi, head_down, head_forward, head_pitch, htr = metrics
 
         # Calibrate the user's natural upper-body geometry from the first stable frames.
@@ -133,16 +156,14 @@ class VertAIxPSF:
         )
         if self.baseline is None:
             self.baseline_samples.append(current_metrics)
-            if len(self.baseline_samples) >= 30:
+            if len(self.baseline_samples) >= self.calibration_updates:
                 self.baseline = np.median(self.baseline_samples, axis=0)
             calibrated_metrics = np.zeros(5)
         else:
             deviations = np.abs(current_metrics - self.baseline)
             deviations[2] = max(0.0, current_metrics[2] - self.baseline[2])
             deviations[3] = max(0.0, current_metrics[3] - self.baseline[3])
-            calibrated_metrics = np.maximum(0.0, deviations - np.array([
-                0.05, 0.02, 0.05, 0.05, 0.02
-            ]))
+            calibrated_metrics = np.maximum(0.0, deviations - self.tolerances)
 
         pcs = self._compute_pcs(
             calibrated_metrics[0],

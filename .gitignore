@@ -56,6 +56,9 @@ dist/
 
 # Temporary test logs
 backend/logs/user_details_*.csv
+# Local research data, reports and other generated artifacts
+/output/
+research_venv/
 
 # Temporary & OS
 Thumbs.db

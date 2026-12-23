@@ -1,0 +1,97 @@
+import json
+import numpy as np
+import pandas as pd
+import pytest
+
+from core.posture_analyzer import VertAIxPSF
+from model_verification.collect_research_session import ResearchSession
+from model_verification.evaluate_iciacs import (
+    nearest_row_control, prospective_evaluation, replay_parameter_sensitivity, synthetic_checks,
+)
+
+
+def landmarks(depth=0):
+    return {"NOSE": (50, 20), "LEFT_SHOULDER": (0, 50), "RIGHT_SHOULDER": (100, 50),
+            "LEFT_EAR": (40, 20), "RIGHT_EAR": (60, 20),
+            "NOSE_DEPTH": -depth, "LEFT_SHOULDER_DEPTH": 0, "RIGHT_SHOULDER_DEPTH": 0}
+
+
+def test_default_scoring_and_reset():
+    analyzer = VertAIxPSF()
+    for _ in range(30):
+        assert analyzer.update(landmarks())[0] == 100
+    assert analyzer.calibrated
+    for _ in range(30):
+        score, _ = analyzer.update(landmarks(25))
+    assert score == pytest.approx(68)
+    analyzer.reset()
+    assert not analyzer.calibrated
+    assert not analyzer.pcs_window and not analyzer.baseline_samples
+    assert analyzer.bad_posture_frames == 0
+    assert analyzer.update(landmarks(25))[0] == 100
+
+
+def test_synthetic_examples_use_real_analyzer():
+    result = synthetic_checks()
+    assert [r["pcs"] for r in result["calibration"]] == pytest.approx([100, 68, 68, 100])
+    assert [r["pcs"] for r in result["forward_depth_sensitivity"]] == pytest.approx(
+        [79.52, 74.4, 69.28, 72.8, 76.0])
+
+
+def test_session_calibration_and_observer_label_separation():
+    first = ResearchSession("P01", "S01", "R01", "neutral", 2)
+    second = ResearchSession("P02", "S02", "R01", "displaced", 2)
+    assert first.record({}) is None
+    assert first.index == 0
+    for _ in range(2):
+        row = first.record(landmarks(), "Bad")
+        assert row["phase"] == "calibration" and row["independent_label"] == ""
+    for _ in range(30):
+        assert first.record(landmarks(), "Bad")["phase"] == "warmup"
+    row = first.record(landmarks(), "Bad")
+    assert row["phase"] == "evaluation"
+    assert row["psf_label"] == "Good" and row["independent_label"] == "Bad"
+    assert row["participant_id"] == "P01" and row["sample_index"] == 33
+    assert second.index == 0 and not second.analyzer.calibrated
+
+
+def test_missing_metadata_is_not_inferred():
+    with pytest.raises(ValueError, match="metadata"):
+        prospective_evaluation(pd.DataFrame({"label": ["Good"]}))
+
+
+def test_prospective_evaluation_holds_out_entire_participants():
+    rows = []
+    for participant in ("P01", "P02", "P03"):
+        for index, label in enumerate(("Good", "Bad", "Good", "Bad")):
+            rows.append(dict(participant_id=participant, session_id=participant + "S",
+                             sample_index=index, phase="evaluation", psf_label=label,
+                             independent_label=label, neck_angle=170 if label == "Good" else 90,
+                             shoulder_angle=90, spine_angle=170))
+    rows.append({**rows[0], "sample_index": 100, "phase": "calibration"})
+    report = prospective_evaluation(pd.DataFrame(rows))
+    assert report["rated_rows"] == 12
+    assert report["participant_counts"] == {"P01": 4, "P02": 4, "P03": 4}
+    assert [f["held_out_groups"] for f in report["independent_label"]["folds"]] == [
+        ["P01"], ["P02"], ["P03"]]
+    assert report["independent_label"]["rows"] == 12
+    json.dumps(report, allow_nan=False)
+
+
+def test_nearest_row_tie_uses_lower_index():
+    y = np.array(["Good", "Good", "Bad"])
+    splits = [(np.array([0, 2]), np.array([1])),
+              (np.array([1]), np.array([0, 2]))]
+    assert nearest_row_control(y, splits)["matches"] == 2
+
+
+def test_parameter_replay_uses_full_session_history():
+    session = ResearchSession("P01", "S01", "R01", "neutral", 2)
+    rows = [session.record(landmarks(), "Good") for _ in range(32)]
+    rows += [session.record(landmarks(25), "Bad") for _ in range(30)]
+    data = pd.DataFrame(rows)
+    report = replay_parameter_sensitivity(data)
+    assert len(report["configurations"]) == 21
+    assert report["configurations"][0]["rows"] == 30
+    with pytest.raises(ValueError, match="contiguous"):
+        replay_parameter_sensitivity(data.drop(index=0))

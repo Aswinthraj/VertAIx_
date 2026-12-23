@@ -1,0 +1,155 @@
+"""Prospective, consented collection; never rewrites historical observations."""
+import argparse
+import csv
+import re
+import sys
+import time
+from datetime import datetime, timezone
+from pathlib import Path
+
+BACKEND_DIR = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(BACKEND_DIR))
+
+from core.posture_analyzer import VertAIxPSF
+from services.posture_service import classify_posture
+from model_verification.collect_real_dataset import calculate_features
+from core.landmark_utils import extract_required_landmarks
+
+FEATURES = ["neck_angle", "shoulder_angle", "spine_angle"]
+METRICS = ["head_lateral", "sbi", "head_down", "head_forward", "head_pitch", "htr"]
+FIELDS = [
+    "participant_id", "session_id", "rater_id", "device_id", "calibration_condition",
+    "calibration_updates", "sample_index", "recorded_at_utc", "elapsed_seconds", "phase",
+    *FEATURES, *METRICS, "pcs", "psf_label", "independent_label",
+    "capture_ms", "pose_ms", "processing_ms", "frame_width", "frame_height",
+]
+
+
+class ResearchSession:
+    """One fresh analyzer per explicitly identified collection session."""
+
+    def __init__(self, participant_id, session_id, rater_id, condition, calibration_updates,
+                 device_id="local"):
+        for code in (participant_id, session_id, rater_id, device_id):
+            if not re.fullmatch(r"[A-Za-z0-9_-]{1,32}", code):
+                raise ValueError("Use short pseudonymous codes, not names or email addresses")
+        self.identifiers = dict(participant_id=participant_id, session_id=session_id,
+                                rater_id=rater_id, device_id=device_id, calibration_condition=condition,
+                                calibration_updates=calibration_updates)
+        self.analyzer = VertAIxPSF(calibration_updates=calibration_updates)
+        self.index = 0
+        self.start = time.monotonic()
+
+    def record(self, landmarks, independent_label="", capture_ms=0.0, pose_ms=0.0,
+               frame_width=None, frame_height=None):
+        # Require all five landmarks and the depth inputs for research only.
+        # Do not silently treat missing features as neutral.
+        begin = time.perf_counter()
+        required = ("NOSE", "LEFT_SHOULDER", "RIGHT_SHOULDER", "LEFT_EAR", "RIGHT_EAR",
+                    "NOSE_DEPTH", "LEFT_SHOULDER_DEPTH", "RIGHT_SHOULDER_DEPTH")
+        if any(landmarks.get(key) is None for key in required):
+            return None
+        if landmarks["LEFT_SHOULDER"] == landmarks["RIGHT_SHOULDER"]:
+            return None
+        if independent_label not in ("", "Good", "Bad"):
+            raise ValueError("Independent label must be Good, Bad or blank")
+        features = calculate_features(landmarks)
+        metrics = self.analyzer._compute_metrics(landmarks)
+        phase = ("calibration" if not self.analyzer.calibrated else
+                 "warmup" if self.index < self.analyzer.calibration_updates + self.analyzer.window_size
+                 else "evaluation")
+        pcs, _ = self.analyzer.update_metrics(metrics)
+        self.index += 1
+        return {
+            **self.identifiers, "sample_index": self.index,
+            "recorded_at_utc": datetime.now(timezone.utc).isoformat(),
+            "elapsed_seconds": round(time.monotonic() - self.start, 6),
+            "phase": phase, **dict(zip(FEATURES, features)), **dict(zip(METRICS, metrics)),
+            "pcs": float(pcs),
+            "psf_label": "Good" if classify_posture(pcs) == "Good Posture" else "Bad",
+            "independent_label": independent_label if phase == "evaluation" else "",
+            "capture_ms": capture_ms, "pose_ms": pose_ms,
+            "processing_ms": (time.perf_counter() - begin) * 1000,
+            "frame_width": frame_width, "frame_height": frame_height,
+        }
+
+
+def main():
+    import cv2
+    import mediapipe as mp
+
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--participant", required=True, help="Stable pseudonymous participant code")
+    parser.add_argument("--session", required=True, help="Unique session code")
+    parser.add_argument("--rater", required=True, help="Independent observer code")
+    parser.add_argument("--device-id", default="local", help="Pseudonym for the collection laptop")
+    parser.add_argument("--condition", choices=("neutral", "displaced"), required=True)
+    parser.add_argument("--calibration-updates", type=int, default=30)
+    parser.add_argument("--target", type=int, default=100, help="Evaluation observations, not calibration")
+    parser.add_argument("--output", type=Path, required=True)
+    parser.add_argument("--consent-confirmed", action="store_true")
+    args = parser.parse_args()
+    if not args.consent_confirmed or args.target < 1:
+        parser.error("Confirmed consent and a positive target are required")
+    session = ResearchSession(args.participant, args.session, args.rater,
+                              args.condition, args.calibration_updates, args.device_id)
+    args.output.parent.mkdir(parents=True, exist_ok=True)
+    # Exclusive creation avoids accidental loss of existing data.
+    with args.output.open("x", newline="", encoding="utf-8") as stream:
+        writer = csv.DictWriter(stream, fieldnames=FIELDS)
+        writer.writeheader()
+        camera = cv2.VideoCapture(0)
+        try:
+            if not camera.isOpened():
+                raise RuntimeError("Webcam could not be opened")
+            with mp.solutions.pose.Pose(model_complexity=1, smooth_landmarks=True) as pose:
+                count = 0
+                last_saved = float("-inf")
+                failures = 0
+                while count < args.target:
+                    begin = time.perf_counter()
+                    success, frame = camera.read()
+                    capture_ms = (time.perf_counter() - begin) * 1000
+                    if not success:
+                        failures += 1
+                        if failures >= 30:
+                            raise RuntimeError("Webcam stopped returning frames")
+                        continue
+                    failures = 0
+                    begin = time.perf_counter()
+                    results = pose.process(cv2.cvtColor(frame, cv2.COLOR_BGR2RGB))
+                    pose_ms = (time.perf_counter() - begin) * 1000
+                    h, w = frame.shape[:2]
+                    landmarks = extract_required_landmarks(
+                        results.pose_landmarks.landmark if results.pose_landmarks else None, w, h)
+                    ready = session.index >= args.calibration_updates + session.analyzer.window_size
+                    phase = "Evaluation: g=Good b=Bad u=Unrated" if ready else (
+                        "Warmup: follow test protocol" if session.analyzer.calibrated else
+                        f"Calibration: hold {args.condition} position")
+                    cv2.putText(frame, phase, (10, 30), cv2.FONT_HERSHEY_SIMPLEX, 0.6, (255, 255, 0), 2)
+                    cv2.putText(frame, f"Evaluation samples: {count}/{args.target}  q=Quit",
+                                (10, 60), cv2.FONT_HERSHEY_SIMPLEX, 0.6, (255, 255, 0), 2)
+                    cv2.imshow("Research session (PSF hidden)", frame)
+                    key = cv2.waitKey(1) & 0xFF
+                    if key == ord("q"):
+                        break
+                    # Use a fixed minimum sampling interval; the observer rates the current frame.
+                    if time.monotonic() - last_saved < 0.4:
+                        continue
+                    if ready and key not in (ord("g"), ord("b"), ord("u")):
+                        continue
+                    row = session.record(landmarks, {ord("g"): "Good", ord("b"): "Bad"}.get(key, ""),
+                                         capture_ms, pose_ms, w, h)
+                    if row is not None:
+                        writer.writerow(row)
+                        stream.flush()
+                        last_saved = time.monotonic()
+                        count += row["phase"] == "evaluation"
+        finally:
+            camera.release()
+            cv2.destroyAllWindows()
+    print(f"Saved {session.index} observations (including calibration/warmup) to {args.output}")
+
+
+if __name__ == "__main__":
+    main()
