@@ -48,6 +48,32 @@ verified report and matching source CSV.
 
 ## 2. Collect prospective evidence
 
+### Experimental rule version psf-v2
+
+New research sessions and the default live rule use a seven-update rolling
+mean. The original forest remains available in ML mode and has not been
+retrained. The new rule measures nose height above the shoulder midpoint in
+shoulder widths and penalizes decreases from the calibration median. It
+preserves the original 75 and 55 score boundaries. The trial weights for
+lateral offset, shoulder imbalance, relative drop, forward depth and ear tilt
+are 150, 90, 200, 180 and 120. These are provisional engineering choices.
+Hip measurements are recorded separately and have no effect on this score.
+
+During neutral calibration the collector skips observations with nose height
+below 0.15, lateral offset above 0.15, shoulder imbalance above 0.12 or ear
+tilt above 0.10 (all normalized by shoulder width). A centered forward lean
+can still enter the baseline. Confirm the starting pose before recording.
+Deliberately displaced research starts bypass this screen. Both modes retain
+the 30-update warmup for comparability. Standalone timing runs should identify
+the rule version and observed sampling rate.
+
+CSV and Excel retain the old rule on the same accepted sequence as legacy_pcs.
+The prospective evaluator separates legacy and v2 sessions, and compares both
+scores against available independent ratings on the same v2 rows. Compare
+held-out participants using the same protocol. Keep the pilot used for
+development separate from confirmatory testing. The original paper's
+historical results and synthetic examples apply to v1 only.
+
 ### Multiple research laptops
 
 Use a separate research branch instead of deploying research changes to the

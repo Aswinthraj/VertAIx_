@@ -3,7 +3,7 @@ import numpy as np
 import pandas as pd
 import pytest
 
-from core.posture_analyzer import VertAIxPSF
+from core.posture_analyzer import VertAIxPSF, ResponsivePSF
 from model_verification.collect_research_session import ResearchSession
 from model_verification.evaluate_iciacs import (
     nearest_row_control, prospective_evaluation, replay_parameter_sensitivity, synthetic_checks,
@@ -14,6 +14,41 @@ def landmarks(depth=0):
     return {"NOSE": (50, 20), "LEFT_SHOULDER": (0, 50), "RIGHT_SHOULDER": (100, 50),
             "LEFT_EAR": (40, 20), "RIGHT_EAR": (60, 20),
             "NOSE_DEPTH": -depth, "LEFT_SHOULDER_DEPTH": 0, "RIGHT_SHOULDER_DEPTH": 0}
+
+
+@pytest.mark.parametrize("pose", [
+    {**landmarks(), "NOSE": (50, 42)},
+    {**landmarks(), "NOSE": (79, 20)},
+    landmarks(30),
+])
+def test_responsive_displacement_and_recovery(pose):
+    scorer = ResponsivePSF()
+    for _ in range(30):
+        scorer.update(landmarks())
+    assert scorer.update(pose)[0] >= 75
+    for _ in range(6):
+        score, _ = scorer.update(pose)
+    assert score < 75
+    for _ in range(7):
+        score, _ = scorer.update(landmarks())
+    assert score == pytest.approx(100)
+    scorer.reset()
+    assert scorer.reference_height is None and not scorer.calibrated
+
+
+def test_rejected_neutral_start_and_versioned_csv_replay():
+    tilted = {**landmarks(), "NOSE": (95, 30)}
+    session = ResearchSession("P01", "S01", "R01", "neutral", 2)
+    assert session.record(tilted) is None and session.index == 0
+    rows = [session.record(landmarks()) for _ in range(32)]
+    rows.extend(session.record({**landmarks(), "NOSE": (50, 46)}, "Bad") for _ in range(8))
+    assert rows[-1]["legacy_pcs"] == 100 and rows[-1]["pcs"] < 75
+    assert rows[-1]["scoring_version"] == "psf-v2"
+    report = prospective_evaluation(pd.DataFrame(rows))
+    assert report["legacy_vs_independent"]["matches"] == 0
+    assert report["psf_vs_independent"]["matches"] > 0
+    displaced = ResearchSession("P01", "S02", "R01", "displaced", 2)
+    assert displaced.record(tilted)["phase"] == "calibration"
 
 
 def test_default_scoring_and_reset():
@@ -29,6 +64,18 @@ def test_default_scoring_and_reset():
     assert not analyzer.pcs_window and not analyzer.baseline_samples
     assert analyzer.bad_posture_frames == 0
     assert analyzer.update(landmarks(25))[0] == 100
+
+
+def test_optional_hips_and_relative_drop():
+    s = ResearchSession("P01", "S01", "", "neutral", 1, camera_index=1)
+    assert "torso_lateral_deg" not in s.record(landmarks())
+    row = s.record({**landmarks(), "NOSE": (50, 40),
+                    "LEFT_HIP": (20, 150), "RIGHT_HIP": (80, 150)})
+    assert row["camera_index"] == 1
+    assert row["torso_lateral_deg"] == 0
+    assert row["nose_drop_ratio"] == pytest.approx(.2)
+    assert row["head_down"] == 0
+    assert "torso_lateral_deg" not in s.record({**landmarks(), "LEFT_HIP": (20, 150)})
 
 
 def test_synthetic_examples_use_real_analyzer():

@@ -26,7 +26,7 @@ from threadpoolctl import threadpool_limits
 
 BASE = Path(__file__).resolve().parent
 sys.path.insert(0, str(BASE.parent))
-from core.posture_analyzer import VertAIxPSF
+from core.posture_analyzer import VertAIxPSF, ResponsivePSF
 
 FEATURES = ["neck_angle", "shoulder_angle", "spine_angle"]
 LABELS = ["Bad", "Good"]
@@ -201,7 +201,9 @@ def replay_parameter_sensitivity(data):
         if rows.phase.tolist() != expected_phases:
             raise ValueError("Recorded phases do not match calibration and warmup protocol")
         sessions.append((length, rows))
-    default = VertAIxPSF()
+    version = data["scoring_version"].iloc[0] if "scoring_version" in data else "psf-v1"
+    scorer = ResponsivePSF if version == ResponsivePSF.version else VertAIxPSF
+    default = scorer()
     configs = [("default", default.weights, default.tolerances)]
     for name, values in (("weight", default.weights), ("tolerance", default.tolerances)):
         for i, feature in enumerate(PSF_FEATURES):
@@ -215,9 +217,13 @@ def replay_parameter_sensitivity(data):
     for name, weights, tolerances in configs:
         predicted, references = [], []
         for length, rows in sessions:
-            analyzer = VertAIxPSF(calibration_updates=length, weights=weights, tolerances=tolerances)
+            analyzer = scorer(calibration_updates=length, weights=weights, tolerances=tolerances)
             for row in rows.to_dict("records"):
-                pcs, _ = analyzer.update_metrics([row[k] for k in PSF_METRICS])
+                inputs = [row[k] for k in PSF_METRICS]
+                if scorer is ResponsivePSF:
+                    pcs, _ = analyzer.observe(inputs, row["nose_height_ratio"], check_start=False)
+                else:
+                    pcs, _ = analyzer.update_metrics(inputs)
                 if name == "default" and not np.isclose(pcs, row["pcs"], atol=1e-8, rtol=0):
                     raise ValueError("Default replay does not reproduce a recorded PCS; inspect provenance")
                 if row["phase"] == "evaluation" and row["independent_label"] in LABELS:
@@ -240,6 +246,16 @@ def prospective_evaluation(data):
         raise ValueError("Missing identifiers or duplicate session/sample keys")
     if data.groupby("session_id").participant_id.nunique().max() != 1:
         raise ValueError("Session IDs must be unique to one participant")
+    if "scoring_version" in data:
+        data = data.fillna({"scoring_version": "psf-v1"})
+        versions = data.scoring_version.unique()
+        if not set(versions) <= {"psf-v1", ResponsivePSF.version}:
+            raise ValueError("Unknown scoring version")
+        if data.groupby("session_id").scoring_version.nunique().max() > 1:
+            raise ValueError("Scoring version changed within a session")
+        if len(versions) > 1:
+            return {"by_scoring_version": {v: prospective_evaluation(rows)
+                                           for v, rows in data.groupby("scoring_version")}}
     test_data = data[data.phase == "evaluation"].copy()
     if test_data.empty:
         raise ValueError("No post-calibration evaluation observations")
@@ -252,6 +268,9 @@ def prospective_evaluation(data):
     if "device_id" in test_data:
         results["device_counts"] = test_data.device_id.fillna("unknown").value_counts().to_dict()
     if len(rated):
+        if "legacy_pcs" in rated and rated.legacy_pcs.notna().all():
+            results["legacy_vs_independent"] = metrics(rated.independent_label.to_numpy(),
+                                                      np.where(rated.legacy_pcs >= 75, "Good", "Bad"))
         results["psf_vs_independent"] = metrics(rated.independent_label.to_numpy(), rated.psf_label.to_numpy())
         results["psf_vs_independent_by_participant"] = {
             str(participant): metrics(rows.independent_label.to_numpy(), rows.psf_label.to_numpy())

@@ -185,3 +185,51 @@ class VertAIxPSF:
             self.bad_posture_frames = 0
 
         return avg_pcs, self.bad_posture_frames
+
+
+class ResponsivePSF(VertAIxPSF):
+    """Experimental upper-body scoring. Preserve VertAIxPSF for historical replay."""
+
+    version = "psf-v2"
+
+    def __init__(self, *, calibration_updates=30, weights=(150, 90, 200, 180, 120),
+                 tolerances=(.05, .02, .05, .05, .02)):
+        super().__init__(7, calibration_updates=calibration_updates,
+                         weights=weights, tolerances=tolerances)
+
+    def reset(self):
+        super().reset()
+        self.heights = []
+        self.reference_height = None
+        self.drop = None
+        self.rejected = False
+
+    @staticmethod
+    def height(landmarks):
+        left, right = landmarks["LEFT_SHOULDER"], landmarks["RIGHT_SHOULDER"]
+        return ((left[1] + right[1]) / 2 - landmarks["NOSE"][1]) / euclidean_distance(left, right)
+
+    def update(self, landmarks):
+        metrics = self._compute_metrics(landmarks)
+        if metrics is None or landmarks["LEFT_SHOULDER"] == landmarks["RIGHT_SHOULDER"]:
+            return super().update({})
+        return self.observe(metrics, self.height(landmarks))
+
+    def observe(self, metrics, height, *, check_start=True):
+        lateral, imbalance, _, forward, pitch, tilt = metrics
+        if not np.isfinite([*metrics, height]).all():
+            raise ValueError("Invalid posture measurement")
+        self.rejected = False
+        if not self.calibrated:
+            # Screen conspicuous displacement only. Depth varies with the camera.
+            if check_start and (height < .15 or lateral > .15 or imbalance > .12 or tilt > .10):
+                self.rejected = True
+                return 0.0, 0
+            self.heights.append(height)
+            drop = 0.
+        else:
+            self.drop = drop = max(0., self.reference_height - height)
+        result = super().update_metrics((lateral, imbalance, drop, forward, pitch, tilt))
+        if self.calibrated and self.reference_height is None:
+            self.reference_height = float(np.median(self.heights))
+        return result

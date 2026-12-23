@@ -7,7 +7,7 @@ MAIN = "http://schemas.openxmlformats.org/spreadsheetml/2006/main"
 REL = "http://schemas.openxmlformats.org/officeDocument/2006/relationships"
 PKG = "http://schemas.openxmlformats.org/package/2006/relationships"
 TYPE = "application/vnd.openxmlformats-officedocument.spreadsheetml."
-TEXT = {"recorded_at_utc", "phase", "collection_mode", "calibration_condition",
+TEXT = {"scoring_version", "recorded_at_utc", "phase", "collection_mode", "calibration_condition",
         "posture_state", "psf_label", "independent_label", "agreement"}
 
 

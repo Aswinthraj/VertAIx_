@@ -20,6 +20,7 @@ class ResearchWindow:
         self.participant = tk.StringVar()
         self.rater = tk.StringVar()
         self.device = tk.StringVar(value="L01")
+        self.camera = tk.StringVar(value="0")
         self.auto = tk.BooleanVar(value=True)
         self.condition = tk.StringVar(value="neutral")
         self.calibration = tk.StringVar(value="30")
@@ -61,6 +62,9 @@ class ResearchWindow:
         ttk.Label(panel, text="Evaluation observations").grid(row=6, column=0, sticky="w", pady=5)
         ttk.Spinbox(panel, from_=1, to=10000, textvariable=self.target).grid(
             row=6, column=1, sticky="ew", padx=8)
+        ttk.Label(panel, text="Camera index").grid(row=5, column=2, sticky="w")
+        ttk.Spinbox(panel, from_=0, to=15, width=10, textvariable=self.camera,
+                    state="readonly").grid(row=6, column=2, sticky="ew", padx=4)
         self.start_button = ttk.Button(panel, text="Start new research session", command=self.start)
         self.start_button.grid(row=7, column=0, columnspan=3, sticky="ew", pady=14)
         self.instructions = ttk.Label(panel, wraplength=650)
@@ -134,7 +138,7 @@ class ResearchWindow:
                                                        consent_confirmed=self.consent.get())
             path = self.registry.csv_path(session_id)
             args = [sys.executable, str(COLLECTOR), "--participant", participant, "--session", session_id,
-                    "--device-id", device, "--condition", condition, "--calibration-updates", str(calibration),
+                    "--camera", self.camera.get(), "--device-id", device, "--condition", condition, "--calibration-updates", str(calibration),
                     "--target", str(target), "--output", str(path), "--consent-confirmed"]
             if rater:
                 args.extend(["--rater", rater])
