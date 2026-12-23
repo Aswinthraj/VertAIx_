@@ -65,7 +65,7 @@ class ResearchRegistry:
                         target, *, consent_confirmed):
         if not consent_confirmed:
             raise ValueError("Session consent must be confirmed")
-        if not re.fullmatch(r"[A-Za-z0-9_-]{1,32}", rater_id):
+        if rater_id != "" and not re.fullmatch(r"[A-Za-z0-9_-]{1,32}", rater_id):
             raise ValueError("Use a pseudonymous observer code")
         if condition not in ("neutral", "displaced") or calibration_updates not in (15, 30, 60):
             raise ValueError("Select a valid calibration condition and duration")

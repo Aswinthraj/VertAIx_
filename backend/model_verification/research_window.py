@@ -19,7 +19,8 @@ class ResearchWindow:
         self.process = None
         self.participant = tk.StringVar()
         self.rater = tk.StringVar()
-        self.device = tk.StringVar()
+        self.device = tk.StringVar(value="L01")
+        self.auto = tk.BooleanVar(value=True)
         self.condition = tk.StringVar(value="neutral")
         self.calibration = tk.StringVar(value="30")
         self.target = tk.StringVar(value="60")
@@ -42,8 +43,13 @@ class ResearchWindow:
         self.participant_box.bind("<<ComboboxSelected>>", self.select_participant)
         self.enroll_button = ttk.Button(panel, text="New participant", command=self.enroll)
         self.enroll_button.grid(row=2, column=2)
-        ttk.Label(panel, text="Observer ID").grid(row=3, column=0, sticky="w", pady=5)
-        ttk.Entry(panel, textvariable=self.rater).grid(row=3, column=1, sticky="ew", padx=8)
+        ttk.Checkbutton(panel, text="Auto recording", variable=self.auto,
+                        command=self.update_mode).grid(row=3, column=0, sticky="w")
+        observer = ttk.Frame(panel)
+        observer.grid(row=3, column=1, sticky="ew", padx=8)
+        ttk.Label(observer, text="Observer ID").pack(side="left")
+        self.rater_entry = ttk.Entry(observer, textvariable=self.rater)
+        self.rater_entry.pack(side="right", expand=True, fill="x")
         ttk.Label(panel, text="Collection laptop ID").grid(row=3, column=2, sticky="w")
         ttk.Entry(panel, textvariable=self.device, width=12).grid(row=4, column=2, sticky="ew", padx=4)
         ttk.Label(panel, text="Starting posture").grid(row=4, column=0, sticky="w", pady=5)
@@ -57,8 +63,9 @@ class ResearchWindow:
             row=6, column=1, sticky="ew", padx=8)
         self.start_button = ttk.Button(panel, text="Start new research session", command=self.start)
         self.start_button.grid(row=7, column=0, columnspan=3, sticky="ew", pady=14)
-        ttk.Label(panel, text="In camera window: G = Good, B = Bad, U = Unrated, Q = Stop",
-                  wraplength=650).grid(row=8, column=0, columnspan=3, sticky="w")
+        self.instructions = ttk.Label(panel, wraplength=650)
+        self.instructions.grid(row=8, column=0, columnspan=3, sticky="w")
+        self.update_mode()
         ttk.Label(panel, textvariable=self.status, wraplength=650).grid(
             row=9, column=0, columnspan=3, sticky="w", pady=(8, 12))
         self.history = ttk.Treeview(panel, columns=("session", "condition", "calibration", "samples", "rated", "status"),
@@ -75,6 +82,12 @@ class ResearchWindow:
         self.total = ttk.Label(panel, text="Participant contribution: 0 evaluation observations")
         self.total.grid(row=11, column=0, columnspan=3, sticky="w", pady=(8, 0))
         self.refresh_participants()
+
+    def update_mode(self):
+        self.rater_entry.configure(state="disabled" if self.auto.get() else "normal")
+        self.instructions.configure(text=(
+            "Every valid frame is scored automatically. Q stops early. CSV and Excel save in output/research."
+            if self.auto.get() else "Observer mode: G = Good, B = Bad, U = Unrated, Q = Stop"))
 
     def refresh_participants(self):
         self.participant_box["values"] = self.registry.participants()
@@ -109,7 +122,10 @@ class ResearchWindow:
             return
         session_id = None
         try:
-            participant, rater, condition = self.participant.get(), self.rater.get(), self.condition.get()
+            participant, condition = self.participant.get(), self.condition.get()
+            rater = "" if self.auto.get() else self.rater.get().strip()
+            if not self.auto.get() and not rater:
+                raise ValueError("Enter an observer ID or enable Auto recording")
             device = self.device.get().strip()
             if not re.fullmatch(r"[A-Za-z0-9_-]{1,32}", device):
                 raise ValueError("Enter a pseudonymous laptop ID, e.g. L01")
@@ -118,8 +134,10 @@ class ResearchWindow:
                                                        consent_confirmed=self.consent.get())
             path = self.registry.csv_path(session_id)
             args = [sys.executable, str(COLLECTOR), "--participant", participant, "--session", session_id,
-                    "--rater", rater, "--device-id", device, "--condition", condition, "--calibration-updates", str(calibration),
+                    "--device-id", device, "--condition", condition, "--calibration-updates", str(calibration),
                     "--target", str(target), "--output", str(path), "--consent-confirmed"]
+            if rater:
+                args.extend(["--rater", rater])
             self.process = subprocess.Popen(args, cwd=ROOT)
         except Exception as exc:
             if session_id is not None:
@@ -140,7 +158,9 @@ class ResearchWindow:
         self.process = None
         try:
             count, state = self.registry.finalize(session_id)
-            self.status.set(f"{session_id}: {count} evaluation observations saved ({state}, exit {result}).")
+            saved = self.registry.csv_path(session_id).with_suffix(".xlsx").exists()
+            detail = "CSV and Excel saved" if saved else "No Excel export. Check the CSV and terminal."
+            self.status.set(f"{session_id}: {count} evaluation observations ({state}). {detail}")
         except Exception as exc:
             self.status.set(f"Check CSV for {session_id}: {exc}")
         self.consent.set(False)

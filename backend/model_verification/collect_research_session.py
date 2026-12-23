@@ -14,13 +14,17 @@ from core.posture_analyzer import VertAIxPSF
 from services.posture_service import classify_posture
 from model_verification.collect_real_dataset import calculate_features
 from core.landmark_utils import extract_required_landmarks
+from model_verification.session_excel import export_session
 
 FEATURES = ["neck_angle", "shoulder_angle", "spine_angle"]
 METRICS = ["head_lateral", "sbi", "head_down", "head_forward", "head_pitch", "htr"]
+POINTS = ("nose", "left_ear", "right_ear", "left_shoulder", "right_shoulder")
+POSITIONS = [f"{point}_{axis}" for point in POINTS for axis in ("x_px", "y_px", "relative_z")]
 FIELDS = [
     "participant_id", "session_id", "rater_id", "device_id", "calibration_condition",
     "calibration_updates", "sample_index", "recorded_at_utc", "elapsed_seconds", "phase",
-    *FEATURES, *METRICS, "pcs", "psf_label", "independent_label",
+    "collection_mode", "pcs", "posture_state", "frame_pcs", *FEATURES,
+    "neck_proxy_x_px", "neck_proxy_y_px", *POSITIONS, *METRICS, "psf_label", "independent_label",
     "capture_ms", "pose_ms", "processing_ms", "frame_width", "frame_height",
 ]
 
@@ -30,7 +34,8 @@ class ResearchSession:
 
     def __init__(self, participant_id, session_id, rater_id, condition, calibration_updates,
                  device_id="local"):
-        for code in (participant_id, session_id, rater_id, device_id):
+        self.auto = rater_id == ""
+        for code in (participant_id, session_id, device_id) + (() if self.auto else (rater_id,)):
             if not re.fullmatch(r"[A-Za-z0-9_-]{1,32}", code):
                 raise ValueError("Use short pseudonymous codes, not names or email addresses")
         self.identifiers = dict(participant_id=participant_id, session_id=session_id,
@@ -53,6 +58,17 @@ class ResearchSession:
             return None
         if independent_label not in ("", "Good", "Bad"):
             raise ValueError("Independent label must be Good, Bad or blank")
+        if self.auto and independent_label:
+            raise ValueError("Automatic sessions cannot supply observer ratings")
+        positions = {}
+        for point in POINTS:
+            x, y = landmarks[point.upper()]
+            positions[point + "_x_px"] = x
+            positions[point + "_y_px"] = y
+            positions[point + "_relative_z"] = landmarks.get(point.upper() + "_DEPTH")
+        for axis in ("x_px", "y_px"):
+            positions["neck_proxy_" + axis] = (
+                positions["left_shoulder_" + axis] + positions["right_shoulder_" + axis]) / 2
         features = calculate_features(landmarks)
         metrics = self.analyzer._compute_metrics(landmarks)
         phase = ("calibration" if not self.analyzer.calibrated else
@@ -66,6 +82,11 @@ class ResearchSession:
             "elapsed_seconds": round(time.monotonic() - self.start, 6),
             "phase": phase, **dict(zip(FEATURES, features)), **dict(zip(METRICS, metrics)),
             "pcs": float(pcs),
+            "frame_pcs": float(self.analyzer.pcs_window[-1]),
+            "collection_mode": "auto" if self.auto else "observer",
+            "posture_state": {"Good Posture": "Good", "Posture Warning": "Neutral",
+                              "Bad Posture": "Bad"}[classify_posture(pcs)],
+            **positions,
             "psf_label": "Good" if classify_posture(pcs) == "Good Posture" else "Bad",
             "independent_label": independent_label if phase == "evaluation" else "",
             "capture_ms": capture_ms, "pose_ms": pose_ms,
@@ -81,7 +102,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--participant", required=True, help="Stable pseudonymous participant code")
     parser.add_argument("--session", required=True, help="Unique session code")
-    parser.add_argument("--rater", required=True, help="Independent observer code")
+    parser.add_argument("--rater", default="", help="Enable manual observer mode by supplying a rater code")
     parser.add_argument("--device-id", default="local", help="Pseudonym for the collection laptop")
     parser.add_argument("--condition", choices=("neutral", "displaced"), required=True)
     parser.add_argument("--calibration-updates", type=int, default=30)
@@ -94,6 +115,8 @@ def main():
     session = ResearchSession(args.participant, args.session, args.rater,
                               args.condition, args.calibration_updates, args.device_id)
     args.output.parent.mkdir(parents=True, exist_ok=True)
+    if args.output.suffix.lower() != ".csv" or args.output.with_suffix(".xlsx").exists():
+        parser.error("Choose a fresh .csv path with no existing Excel companion")
     # Exclusive creation avoids accidental loss of existing data.
     with args.output.open("x", newline="", encoding="utf-8") as stream:
         writer = csv.DictWriter(stream, fieldnames=FIELDS)
@@ -106,6 +129,7 @@ def main():
                 count = 0
                 last_saved = float("-inf")
                 failures = 0
+                feedback = "Keep nose, ears and shoulders visible"
                 while count < args.target:
                     begin = time.perf_counter()
                     success, frame = camera.read()
@@ -123,31 +147,39 @@ def main():
                     landmarks = extract_required_landmarks(
                         results.pose_landmarks.landmark if results.pose_landmarks else None, w, h)
                     ready = session.index >= args.calibration_updates + session.analyzer.window_size
-                    phase = "Evaluation: g=Good b=Bad u=Unrated" if ready else (
+                    phase = ("Auto evaluation" if session.auto else "Evaluation: g=Good b=Bad u=Unrated") if ready else (
                         "Warmup: follow test protocol" if session.analyzer.calibrated else
                         f"Calibration: hold {args.condition} position")
                     cv2.putText(frame, phase, (10, 30), cv2.FONT_HERSHEY_SIMPLEX, 0.6, (255, 255, 0), 2)
                     cv2.putText(frame, f"Evaluation samples: {count}/{args.target}  q=Quit",
                                 (10, 60), cv2.FONT_HERSHEY_SIMPLEX, 0.6, (255, 255, 0), 2)
-                    cv2.imshow("Research session (PSF hidden)", frame)
+                    if session.auto:
+                        cv2.putText(frame, feedback, (10, 90), cv2.FONT_HERSHEY_SIMPLEX, .6, (0, 255, 255), 2)
+                    cv2.imshow("VertAIx research", frame)
                     key = cv2.waitKey(1) & 0xFF
                     if key == ord("q"):
                         break
-                    # Use a fixed minimum sampling interval; the observer rates the current frame.
-                    if time.monotonic() - last_saved < 0.4:
+                    if not session.auto and time.monotonic() - last_saved < 0.4:
                         continue
-                    if ready and key not in (ord("g"), ord("b"), ord("u")):
+                    if not session.auto and ready and key not in (ord("g"), ord("b"), ord("u")):
                         continue
-                    row = session.record(landmarks, {ord("g"): "Good", ord("b"): "Bad"}.get(key, ""),
+                    rating = "" if session.auto else {ord("g"): "Good", ord("b"): "Bad"}.get(key, "")
+                    row = session.record(landmarks, rating,
                                          capture_ms, pose_ms, w, h)
                     if row is not None:
                         writer.writerow(row)
                         stream.flush()
                         last_saved = time.monotonic()
                         count += row["phase"] == "evaluation"
+                        feedback = (f"{row['posture_state']} | PCS {row['pcs']:.1f}/100"
+                                    if ready else f"Preparing: {session.index}/{args.calibration_updates + 30}")
+                    else:
+                        feedback = "Paused: keep nose, ears and shoulders visible"
         finally:
             camera.release()
             cv2.destroyAllWindows()
+    if session.index:
+        export_session(args.output)
     print(f"Saved {session.index} observations (including calibration/warmup) to {args.output}")
 
 

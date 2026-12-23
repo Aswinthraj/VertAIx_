@@ -78,6 +78,23 @@ identified and reported by device, not assumed equivalent.
 
 ### Local research window (recommended)
 
+Auto recording is enabled by default. Confirm consent, select or enroll the
+participant, check the laptop ID and start. Each valid processed frame is
+saved without waiting for a key or a timer. Q stops early. CSV is flushed
+while recording and a companion Excel workbook is exported on normal stop.
+Use only the CSV for analysis to avoid counting rows twice. Filter phase to
+evaluation. Calibration scores are initialized to 100 and warmup scores still
+include calibration history. The 30-update window spans less time at higher
+frame rates. Report actual elapsed times and keep protocols separate.
+
+The rolling PCS maps to Good (>=75), Neutral (55 to below 75, the dashboard
+warning band), or Bad (<55). The original binary psf_label combines Neutral
+and Bad. frame_pcs is the individual update before averaging. Coordinates
+are pixels from the top left and relative Z is MediaPipe depth scaled by
+frame width. The neck proxy is the shoulder midpoint. Auto sessions leave
+observer fields empty. Disable Auto and enter an observer code for blinded
+manual sessions. Only these independent ratings support observer comparisons.
+
 From the project root:
 
 ```powershell
@@ -88,7 +105,7 @@ The operator confirms consent and clicks **New participant** once per real
 person. The window generates a pseudonym and retains it in the local registry
 `output/research/research_registry.sqlite3`. On subsequent visits select
 the same ID; do not create another identity for the same person. Select the
-observer and laptop codes, condition, calibration duration, and evaluation target, then
+laptop code, condition, calibration duration, and evaluation target, then
 start the session. A unique session ID and CSV filename are generated
 automatically. Each row records both identifiers, UTC observation timestamp,
 calibration metadata and scores/labels. Closing the camera window with Q
@@ -122,7 +139,7 @@ During evaluation press g or b for the current pose rating, or u for an
 unrated observation; q ends the run. The collector hides PSF and ML scores.
 Calibration and the next 30 valid warmup observations are stored but excluded
 from evaluation; no observer labels are assigned during either phase.
-Sampling is at least 0.4 seconds apart, not a guaranteed constant frame rate.
+Observer-mode sampling is at least 0.4 seconds apart.
 The CSV stores angles, normalized PSF inputs, score, phase, label provenance
 and timing fields; no photographs, video or identifying names are written.
 Capture/pose/scoring timings are local stages, not end-to-end alert latency.

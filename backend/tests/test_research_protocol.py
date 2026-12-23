@@ -95,3 +95,44 @@ def test_parameter_replay_uses_full_session_history():
     assert report["configurations"][0]["rows"] == 30
     with pytest.raises(ValueError, match="contiguous"):
         replay_parameter_sensitivity(data.drop(index=0))
+
+
+def test_auto_camera_loop_and_excel(tmp_path, monkeypatch):
+    import csv
+    import sys
+    import cv2
+    import mediapipe as mp
+    from unittest.mock import MagicMock
+    from xml.etree import ElementTree
+    from zipfile import ZipFile
+    from model_verification import collect_research_session as collector
+
+    path = tmp_path / "test.csv"
+    monkeypatch.setattr(sys, "argv", ["collect", "--participant", "P01", "--session", "S01",
+        "--condition", "neutral", "--output", str(path), "--target", "60", "--consent-confirmed"])
+    camera = MagicMock()
+    camera.read.return_value = (True, np.zeros((120, 160, 3), dtype=np.uint8))
+    monkeypatch.setattr(cv2, "VideoCapture", lambda i: camera)
+    monkeypatch.setattr(mp.solutions.pose, "Pose", MagicMock())
+    for name in ("imshow", "destroyAllWindows"):
+        monkeypatch.setattr(cv2, name, MagicMock())
+    monkeypatch.setattr(cv2, "waitKey", lambda ms: ord("g"))
+    samples = iter([{}] + [landmarks()] * 60 + [landmarks(50)] * 60)
+    monkeypatch.setattr(collector, "extract_required_landmarks", lambda *a: next(samples))
+    collector.main()
+    with path.open() as source:
+        rows = list(csv.DictReader(source))
+    assert len(rows) == 120 and camera.read.call_count == 121
+    assert {row["posture_state"] for row in rows[60:]} == {"Good", "Neutral", "Bad"}
+    assert all(row["independent_label"] == row["rater_id"] == "" for row in rows)
+    assert rows[-1]["nose_x_px"] == "50" and float(rows[-1]["neck_proxy_y_px"]) == 50
+    with ZipFile(path.with_suffix(".xlsx")) as book:
+        assert book.testzip() is None
+        for name in book.namelist():
+            ElementTree.fromstring(book.read(name))
+        sheet = ElementTree.fromstring(book.read("xl/worksheets/sheet1.xml"))
+        records = sheet.findall(".//{*}row")
+        assert len(records) == 121
+        assert records[-1][3].find(".//{*}t").text == "Bad"
+        assert float(records[-1][4].find("{*}v").text) == float(rows[-1]["pcs"])
+    assert prospective_evaluation(pd.read_csv(path))["rated_rows"] == 0
