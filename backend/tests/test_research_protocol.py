@@ -133,6 +133,35 @@ def test_auto_camera_loop_and_excel(tmp_path, monkeypatch):
         sheet = ElementTree.fromstring(book.read("xl/worksheets/sheet1.xml"))
         records = sheet.findall(".//{*}row")
         assert len(records) == 121
-        assert records[-1][3].find(".//{*}t").text == "Bad"
-        assert float(records[-1][4].find("{*}v").text) == float(rows[-1]["pcs"])
+        assert records[-1][2].find(".//{*}t").text == "Bad"
+        assert float(records[-1][1].find("{*}v").text) == float(rows[-1]["pcs"])
+        assert all(row["agreement"] == "" for row in rows)
     assert prospective_evaluation(pd.read_csv(path))["rated_rows"] == 0
+
+
+def test_observer_agreement_export(tmp_path):
+    import csv
+    from zipfile import ZipFile
+    from xml.etree import ElementTree
+    from model_verification.collect_research_session import FIELDS, export_session
+    from model_verification.evaluate_iciacs import metrics
+    session = ResearchSession("P01", "S01", "R01", "neutral", 2)
+    rows = [session.record(landmarks(), "Good") for _ in range(32)]
+    rows.extend(session.record(landmarks(), label) for label in ("Good", "Bad", ""))
+    path = tmp_path / "rated.csv"
+    with path.open("w", newline="") as stream:
+        writer = csv.DictWriter(stream, fieldnames=FIELDS)
+        writer.writeheader()
+        writer.writerows(rows)
+    export_session(path)
+    with path.open() as stream:
+        assert [row["agreement"] for row in csv.DictReader(stream)] == [""] * 32 + ["Yes", "No", ""]
+    with ZipFile(path.with_suffix(".xlsx")) as book:
+        sheet = ElementTree.fromstring(book.read("xl/worksheets/sheet1.xml"))
+        records = sheet.findall(".//{*}row")
+        assert [c.find(".//{*}t").text for c in records[0][:5]] == [
+            "Participant", "PCS", "System label", "Human label", "Agreement"]
+        assert [r[4].find(".//{*}t").text for r in records[-3:]] == ["Yes", "No", None]
+    report = prospective_evaluation(pd.read_csv(path))["psf_vs_independent"]
+    assert report["rows"] == 2 and report["agreement"] == .5 and report["cohen_kappa"] == 0
+    assert metrics(np.array(["Good"]), np.array(["Good"]))["cohen_kappa"] is None

@@ -8,7 +8,7 @@ REL = "http://schemas.openxmlformats.org/officeDocument/2006/relationships"
 PKG = "http://schemas.openxmlformats.org/package/2006/relationships"
 TYPE = "application/vnd.openxmlformats-officedocument.spreadsheetml."
 TEXT = {"recorded_at_utc", "phase", "collection_mode", "calibration_condition",
-        "posture_state", "psf_label", "independent_label"}
+        "posture_state", "psf_label", "independent_label", "agreement"}
 
 
 def column(index):
@@ -34,7 +34,8 @@ def export_session(path):
         book.writestr("xl/_rels/workbook.xml.rels", f'<Relationships xmlns="{PKG}"><Relationship Id="rId1" Type="{REL}/worksheet" Target="worksheets/sheet1.xml"/></Relationships>')
         reader = csv.reader(source)
         fields = next(reader)
-        order = ["sample_index", "elapsed_seconds", "phase", "posture_state", "pcs",
+        order = ["participant_id", "pcs", "psf_label", "independent_label", "agreement",
+                 "sample_index", "elapsed_seconds", "phase", "posture_state",
                  "frame_pcs", "neck_angle", "shoulder_angle", "spine_angle"]
         order.extend(field for field in fields if field not in order)
         indices = [fields.index(field) for field in order]
@@ -60,7 +61,7 @@ def export_session(path):
                         cells.append(f'<c r="{ref}"><v>{escape(value)}</v></c>')
                 write(f'<row r="{number}">' + "".join(cells) + "</row>")
 
-            emit(1, order)
+            emit(1, ["Participant", "PCS", "System label", "Human label", "Agreement"] + order[5:])
             number = 1
             for number, row in enumerate(reader, 2):
                 emit(number, [row[index] for index in indices])

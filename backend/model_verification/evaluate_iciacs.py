@@ -47,11 +47,15 @@ def models():
 def metrics(y, pred):
     p, r, f, _ = precision_recall_fscore_support(y, pred, labels=LABELS, zero_division=0)
     cm = confusion_matrix(y, pred, labels=LABELS)
+    # Chance-corrected agreement is undefined for identical single-class ratings.
+    expected = int(cm.sum(axis=0) @ cm.sum(axis=1))
+    denominator = len(y) ** 2 - expected
+    kappa = (int(cm.trace()) * len(y) - expected) / denominator if denominator else None
     return {"matches": int(np.sum(y == pred)), "rows": len(y),
             "agreement": float(accuracy_score(y, pred)), "bad_precision": float(p[0]),
             "bad_recall": float(r[0]) if cm[0].sum() else None,
             "bad_f1": float(f[0]), "specificity": float(r[1]) if cm[1].sum() else None,
-            "confusion_bad_good": cm.tolist()}
+            "cohen_kappa": kappa, "confusion_bad_good": cm.tolist()}
 
 
 def evaluate(model, X, y, splits, *, groups=None, timing=False):

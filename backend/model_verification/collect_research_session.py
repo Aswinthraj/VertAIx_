@@ -21,10 +21,11 @@ METRICS = ["head_lateral", "sbi", "head_down", "head_forward", "head_pitch", "ht
 POINTS = ("nose", "left_ear", "right_ear", "left_shoulder", "right_shoulder")
 POSITIONS = [f"{point}_{axis}" for point in POINTS for axis in ("x_px", "y_px", "relative_z")]
 FIELDS = [
-    "participant_id", "session_id", "rater_id", "device_id", "calibration_condition",
+    "participant_id", "pcs", "psf_label", "independent_label", "agreement",
+    "session_id", "rater_id", "device_id", "calibration_condition",
     "calibration_updates", "sample_index", "recorded_at_utc", "elapsed_seconds", "phase",
-    "collection_mode", "pcs", "posture_state", "frame_pcs", *FEATURES,
-    "neck_proxy_x_px", "neck_proxy_y_px", *POSITIONS, *METRICS, "psf_label", "independent_label",
+    "collection_mode", "posture_state", "frame_pcs", *FEATURES,
+    "neck_proxy_x_px", "neck_proxy_y_px", *POSITIONS, *METRICS,
     "capture_ms", "pose_ms", "processing_ms", "frame_width", "frame_height",
 ]
 
@@ -75,6 +76,8 @@ class ResearchSession:
                  "warmup" if self.index < self.analyzer.calibration_updates + self.analyzer.window_size
                  else "evaluation")
         pcs, _ = self.analyzer.update_metrics(metrics)
+        system = "Good" if classify_posture(pcs) == "Good Posture" else "Bad"
+        human = independent_label if phase == "evaluation" else ""
         self.index += 1
         return {
             **self.identifiers, "sample_index": self.index,
@@ -87,8 +90,9 @@ class ResearchSession:
             "posture_state": {"Good Posture": "Good", "Posture Warning": "Neutral",
                               "Bad Posture": "Bad"}[classify_posture(pcs)],
             **positions,
-            "psf_label": "Good" if classify_posture(pcs) == "Good Posture" else "Bad",
-            "independent_label": independent_label if phase == "evaluation" else "",
+            "psf_label": system,
+            "independent_label": human,
+            "agreement": ("Yes" if system == human else "No") if human else "",
             "capture_ms": capture_ms, "pose_ms": pose_ms,
             "processing_ms": (time.perf_counter() - begin) * 1000,
             "frame_width": frame_width, "frame_height": frame_height,
